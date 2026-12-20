@@ -9,6 +9,10 @@ DiskGuard tracks how long disk requests wait, which processes are active and whe
 
 **Experimental preview.** A shorter queue can help other applications respond sooner. A stalled controller or a slow durable write can still block the machine. Performance depends on the device, workload and Windows storage stack. Use **Pause and restore** to keep monitoring while disabling priority changes.
 
+![DiskGuard dashboard with synthetic latency history and example process names](docs/dashboard.png)
+
+*The preview uses synthetic data rendered by the native dashboard.*
+
 ## Getting started
 
 Use Windows x64 with a recent stable Rust MSVC toolchain and the Visual Studio C++ build tools.
@@ -27,7 +31,7 @@ Copy-Item target/release/winrust-diskguard.exe DiskGuard.exe
 | `DiskGuard.exe D: --show` | Monitor another mounted volume. Use one volume at a time. |
 | `DiskGuard.exe --with-etw` | Request elevation for the tracing helper. The desktop app can stay unelevated. |
 
-Click **Enable ETW** for physical disk attribution. A UAC prompt starts a collector that exits with the app. **Hide to tray** keeps monitoring. Close the dashboard to restore changes and exit. DiskGuard does not add a login entry.
+Run `DiskGuard.exe --exit` to close the running instance. Click **Enable ETW** for physical disk attribution. A UAC prompt starts a collector that exits with the app. **Hide to tray** keeps monitoring. Close the dashboard to restore changes and exit. DiskGuard does not add a login entry.
 
 ## How to read the data
 

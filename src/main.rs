@@ -4,6 +4,7 @@ mod governor;
 use governor::*;
 mod relay;
 mod trace;
+mod ui;
 mod windows;
 use std::{
     collections::BTreeMap,
@@ -56,15 +57,13 @@ struct App {
     scan: Scan,
     pressure: Pressure,
     targets: BTreeMap<u32, Guard>,
-    metrics: HWND,
-    list: HWND,
+    window: HWND,
+    sample: Option<[f64; 5]>,
     paused: bool,
     benchmark: bool,
     test_name: &'static str,
     button: HWND,
-    state: HWND,
-    note: HWND,
-    history: String,
+    history: Vec<Option<f64>>,
 }
 fn label(h: HWND, s: &str) {
     unsafe {
@@ -78,16 +77,10 @@ impl App {
         self.feedback.observe(sample);
         self.pulse_pid = 0;
         self.pressure.tick(sample);
-        let mut line = String::from("Counters unavailable  |  Releasing priority hints");
-        if let Some([busy, ms, q, r, w]) = sample {
-            line = format!(
-                "{busy:3.0}% busy    {ms:5.1} ms    Queue {q:.1}    R {r:.1}    W {w:.1} MB/s"
-            );
-            self.history
-                .push(['.', '-', '=', '+', '#'][(busy / 22.) as usize]);
-            if self.history.len() > 45 {
-                self.history.remove(0);
-            }
+        self.sample = sample;
+        self.history.push(sample.map(|v| v[1]));
+        if self.history.len() > 60 {
+            self.history.remove(0);
         }
         self.scan.refresh();
         self.auto(sample);
@@ -98,33 +91,8 @@ impl App {
         };
         self.health
             .update(sample, &self.feedback, self.pulse_pid, self.event_match);
-        if unsafe { IsWindowVisible(self.metrics) } == 0 {
-            return;
-        }
-        let free = space(&self.drive).map_or(String::new(), |(gb, p)| {
-            format!(
-                "{gb:.1} GB free ({p:.1}%) {}",
-                if p < 10. { "   LOW SPACE" } else { "" }
-            )
-        });
-        label(
-            self.metrics,
-            &format!(
-                "{line}\r\n{}  {free}\r\nBusy history  {}",
-                self.drive, self.history
-            ),
-        );
-
-        let mut rows: Vec<_> = self.scan.rows.iter().collect();
-        rows.sort_unstable_by(|a, b| b.1.rate.total_cmp(&a.1.rate));
-        let mut list = String::from("    PID     MB/s    Process\r\n");
-        for (pid, row) in rows.into_iter().take(9) {
-            list += &format!("{pid:7}  {:7.2}    {:.40}\r\n", row.rate, row.name);
-        }
-        label(self.list, &list);
         self.sync();
     }
-
     fn finish(&mut self) {
         if let Some(task) = self.pulse.take() {
             let (g, ms) = task.finish();
@@ -205,57 +173,69 @@ impl App {
         }
     }
     fn sync(&self) {
+        if unsafe { IsWindowVisible(self.window) } == 0 {
+            return;
+        }
+        let mut rows: Vec<_> = self.scan.rows.iter().collect();
+        rows.sort_unstable_by(|a, b| b.1.rate.total_cmp(&a.1.rate).then(a.0.cmp(b.0)));
+        let space = space(&self.drive).map_or_else(
+            || "Space unavailable".into(),
+            |(gb, p)| format!("{gb:.1} GB free   ·   {p:.1}% available"),
+        );
+        let trace = self.trace.is_ok() || self.relay.live;
+        let source = if self.event_match {
+            "ETW   /   Physical disk events"
+        } else if trace {
+            "ETW connected   /   Counter fallback"
+        } else {
+            "Volume counters   /   ETW off"
+        };
         let mode = if !self.targets.is_empty() {
             "Restore pending"
         } else if self.paused {
-            "Paused"
-        } else if self.feedback.cooldown > 0 {
+            "Monitoring only"
+        } else if self.pressure.active && self.feedback.cooldown > 0 {
             "Recovery"
         } else if self.pressure.active {
-            "Pressure"
+            "High activity"
         } else {
-            "Watching"
+            "Automatic"
         };
-        let trace = match &self.trace {
-            Ok(_) if self.event_match => "ETW disk events".to_string(),
-            Ok(_) => "ETW / fallback".to_string(),
-            Err(_) if self.relay.live && self.event_match => "ETW relay".to_string(),
-            Err(_) if self.relay.live => "Relay / counters".to_string(),
-            Err(e) => format!("Counter fallback ({e})"),
+        let warning = if self.relay.prediction == 2 {
+            "Failure flag! Back up your files."
+        } else if !self.targets.is_empty() {
+            "Priority restore pending"
+        } else if self.sample.is_none() {
+            "Waiting for disk samples"
+        } else {
+            ""
         };
-        label(
-            self.state,
-            &format!(
-                "{mode} | {trace} | {} stalls\r\nLearned {:.1} MB/s | Latency trigger {:.1} ms\r\n{}\r\n{} pulses | Last {} ms | {} backoffs | {} events/15m",
-                self.health.stalls,
-                self.feedback.capacity,
-                self.feedback.limit,
-                self.health.text,
-                self.changes,
-                self.feedback.last_ms,
-                self.feedback.rejects,
-                self.health.warnings
-            ),
+        ui::update(
+            self.window,
+            ui::Dashboard {
+                drive: self.drive.clone(),
+                space,
+                sample: self.sample,
+                history: self.history.clone(),
+                rows: rows
+                    .into_iter()
+                    .take(5)
+                    .map(|(&pid, r)| (r.name.clone(), pid, r.rate))
+                    .collect(),
+                peaks: self.health.recent,
+                trace,
+                source: source.into(),
+                mode: mode.into(),
+                warning: warning.into(),
+                latest: self.latest.clone(),
+                signal: self.health.text.split(" | ").next().unwrap_or("").into(),
+                changes: self.changes,
+                stalls: self.health.stalls,
+                events: self.health.warnings.clone(),
+                backoffs: self.feedback.rejects,
+                paused: self.paused,
+            },
         );
-        if !self.paused && self.targets.is_empty() {
-            let [r, w, f] = self.health.recent;
-            let line = if self.trace.is_ok() || self.relay.live {
-                format!(
-                    "30 samples    Read {:.1}   Write {:.1}   Flush {:.1} ms peak",
-                    r as f64 / 1000.,
-                    w as f64 / 1000.,
-                    f as f64 / 1000.
-                )
-            } else {
-                "Enable ETW for individual disk request timings.".to_owned()
-            };
-            let status = match self.relay.prediction {
-                2 => "Drive predicts failure. Back up your files now.".to_string(),
-                1 => format!("No failure flag    |    Last process    {}", self.latest),
-                _ => format!("Last process    {}", self.latest),
-            };
-            label(self.note, &format!("{line}\r\n{status}"));
-        }
     }
     fn action(&mut self, id: usize) {
         if id == 4 && !self.benchmark {
@@ -275,7 +255,14 @@ impl App {
                     )
                 };
                 if result as usize <= 32 {
-                    label(self.note, "ETW unavailable. Monitoring with counters.");
+                    unsafe {
+                        MessageBoxW(
+                            self.window,
+                            wide("ETW unavailable. Monitoring with counters.").as_ptr(),
+                            wide("DiskGuard").as_ptr(),
+                            MB_OK,
+                        );
+                    }
                 }
             }
         }
@@ -305,8 +292,6 @@ impl App {
             );
             if self.paused {
                 self.restore();
-            } else {
-                label(self.note, "Automatic mode enabled.");
             }
             self.sync();
         }
@@ -315,22 +300,23 @@ impl App {
         self.finish();
         self.targets
             .retain(|_, g| !g.ended() && g.update(false).is_err());
-        let ok = self.targets.is_empty();
-        label(
-            self.note,
-            if ok {
-                "Monitoring only. All controls released."
-            } else {
-                "Restore failed. Retry before closing."
-            },
-        );
-        ok
+        self.targets.is_empty()
     }
 }
 
 use std::sync::atomic::{AtomicU32, Ordering};
 static RECREATED: AtomicU32 = AtomicU32::new(0);
 const TRAY: u32 = WM_APP + 10;
+fn app_icon() -> HICON {
+    unsafe {
+        let icon = LoadIconW(GetModuleHandleW(null()), 101usize as *const u16);
+        if icon.is_null() {
+            LoadIconW(null_mut(), IDI_APPLICATION)
+        } else {
+            icon
+        }
+    }
+}
 fn tray(h: HWND, op: u32) -> bool {
     unsafe {
         let mut icon = NOTIFYICONDATAW {
@@ -339,7 +325,7 @@ fn tray(h: HWND, op: u32) -> bool {
             uID: 1,
             uFlags: NIF_ICON | NIF_TIP | NIF_MESSAGE,
             uCallbackMessage: TRAY,
-            hIcon: LoadIconW(null_mut(), IDI_APPLICATION),
+            hIcon: app_icon(),
             ..Default::default()
         };
         let tip = wide("WinRust DiskGuard | Click for status");
@@ -354,6 +340,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: usize, l: isize) -> isize {
             return 0;
         }
         match m {
+            WM_ERASEBKGND => 1,
+            WM_PAINT => {
+                ui::paint(h);
+                0
+            }
+            WM_DRAWITEM if l != 0 => {
+                ui::button(l);
+                1
+            }
             TRAY if matches!(l as u32, WM_LBUTTONUP | WM_RBUTTONUP) => {
                 ShowWindow(h, SW_RESTORE);
                 SetForegroundWindow(h);
@@ -449,10 +444,17 @@ fn main() {
         let class = wide(&format!("WinRustDiskGuard-{drive}-{benchmark}"));
         let previous = FindWindowW(class.as_ptr(), null());
         if !previous.is_null() {
+            if std::env::args().any(|a| a == "--exit") {
+                PostMessageW(previous, WM_CLOSE, 0, 0);
+                return;
+            }
             if !benchmark {
                 ShowWindow(previous, SW_RESTORE);
                 SetForegroundWindow(previous);
             }
+            return;
+        }
+        if std::env::args().any(|a| a == "--exit") {
             return;
         }
         RECREATED.store(
@@ -462,21 +464,30 @@ fn main() {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(proc),
             hInstance: instance,
+            hIcon: app_icon(),
             lpszClassName: class.as_ptr(),
             hCursor: LoadCursorW(null_mut(), IDC_ARROW),
             hbrBackground: (COLOR_WINDOW + 1) as _,
             ..Default::default()
         };
         RegisterClassW(&wc);
+        let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+        let mut bounds = RECT {
+            left: 0,
+            top: 0,
+            right: ui::WIDTH,
+            bottom: ui::HEIGHT,
+        };
+        AdjustWindowRect(&mut bounds, style, 0);
         let h = CreateWindowExW(
             0,
             class.as_ptr(),
             wide("WinRust   /   DiskGuard     •     Adaptive I/O").as_ptr(),
-            WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+            style,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
-            680,
-            678,
+            bounds.right - bounds.left,
+            bounds.bottom - bounds.top,
             null_mut(),
             null_mut(),
             instance,
@@ -485,117 +496,33 @@ fn main() {
         if h.is_null() {
             return;
         }
-        let font = |size, weight, name: &str| {
-            CreateFontW(
-                size,
+        let dark = 1i32;
+        windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+            h,
+            20,
+            (&raw const dark).cast(),
+            4,
+        );
+        let mut button = null_mut();
+        for (id, x, width, name) in ui::BUTTONS {
+            let b = CreateWindowExW(
                 0,
-                0,
-                0,
-                weight,
-                0,
-                0,
-                0,
-                1,
-                0,
-                0,
-                5,
-                0,
+                wide("BUTTON").as_ptr(),
                 wide(name).as_ptr(),
-            )
-        };
-        let mono = font(-16, 400, "Consolas");
-        let normal = font(-17, 400, "Segoe UI");
-        let title = font(-26, 650, "Segoe UI");
-        let control = |kind: &str, text: &str, x, y, width, height, id: usize, f, style| {
-            let child = CreateWindowExW(
-                0,
-                wide(kind).as_ptr(),
-                wide(text).as_ptr(),
-                WS_CHILD | WS_VISIBLE | style,
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW as u32,
                 x,
-                y,
+                619,
                 width,
-                height,
+                42,
                 h,
                 id as _,
                 instance,
                 null(),
             );
-            SendMessageW(child, WM_SETFONT, f as usize, 1);
-            child
-        };
-        let line = |s: &str, y, height, f| {
-            control(
-                "STATIC", s, 24, y, 610, height, 0, f, 0x80, /* SS_NOPREFIX */
-            )
-        };
-        line("DiskGuard", 15, 36, title);
-        let metrics = line("Sampling disk…", 60, 65, mono);
-        line(
-            "Top process I/O   /   All drives, network and other devices",
-            138,
-            27,
-            normal,
-        );
-        let list = line("", 172, 202, mono);
-
-        line(
-            "Automatic protection   /   Foreground apps are excluded",
-            378,
-            27,
-            normal,
-        );
-        let button = control(
-            "BUTTON",
-            "Pause and restore",
-            24,
-            408,
-            184,
-            37,
-            1,
-            normal,
-            WS_TABSTOP,
-        );
-        control(
-            "BUTTON",
-            "Hide to tray",
-            215,
-            408,
-            130,
-            37,
-            2,
-            normal,
-            WS_TABSTOP,
-        );
-        control(
-            "BUTTON",
-            "Export CSV",
-            352,
-            408,
-            128,
-            37,
-            3,
-            normal,
-            WS_TABSTOP,
-        );
-        control(
-            "BUTTON",
-            "Enable ETW",
-            488,
-            408,
-            145,
-            37,
-            4,
-            normal,
-            WS_TABSTOP,
-        );
-        let state = line("", 460, 104, mono);
-        let note = line(
-            "Background candidates are ranked by sustained I/O during congestion.",
-            575,
-            54,
-            normal,
-        );
+            if id == 1 {
+                button = b
+            }
+        }
         let mut app = App {
             drive: drive.clone(),
             query,
@@ -613,8 +540,8 @@ fn main() {
             trace_actions: 0,
             pulse_pid: 0,
             targets: BTreeMap::new(),
-            metrics,
-            list,
+            window: h,
+            sample: None,
             paused: false,
             benchmark,
             test_name: if std::env::args().any(|a| a == "--external") {
@@ -623,9 +550,7 @@ fn main() {
                 "dgload.exe"
             },
             button,
-            state,
-            note,
-            history: String::new(),
+            history: Vec::new(),
         };
         app.scan.refresh();
         if std::env::args().any(|a| a == "--with-etw") {
@@ -633,6 +558,7 @@ fn main() {
         }
         if !benchmark && (!tray(h, NIM_ADD) || std::env::args().any(|a| a == "--show")) {
             ShowWindow(h, SW_SHOW);
+            app.sync();
         }
         SetTimer(h, 1, 1000, None);
         let mut msg = MSG::default();
@@ -686,9 +612,6 @@ fn main() {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
-        }
-        for f in [mono, normal, title] {
-            DeleteObject(f);
         }
     }
 }
