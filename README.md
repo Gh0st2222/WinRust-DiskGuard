@@ -86,3 +86,7 @@ Run `cargo run --release --example flash_lab` for an in-memory flash translation
 ## Unique writes and third-party programs
 
 [Grouped writes and dgstream](docs/unique-writes.md) covers adjacent-page batching, an opt-in stdout capture tool and experimental NTFS text folders. These features do not intercept arbitrary system-wide writes.
+
+## Windows PE minifilter lab
+
+The [minifilter experiments](lab/filter/README.md) include a request observer, a separate Cache Manager hint experiment and a Rust analyzer. They run only in the disposable Windows PE lab. The desktop app does not load a driver. There is no system-wide write-back cache in this build.

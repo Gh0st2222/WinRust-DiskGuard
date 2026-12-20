@@ -11,6 +11,7 @@ jobs:
       - run: rustup component add clippy rustfmt
       - run: cargo fmt --check
       - run: cargo test --locked --example flash_lab
+      - run: cargo test --locked --example filter_report
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked -- --skip windows::round_trip --skip windows::live_disk --skip trace::session_access --skip governor::diagnostics
       - run: cargo build --release --locked --bin winrust-diskguard
