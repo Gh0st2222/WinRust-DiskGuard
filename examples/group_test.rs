@@ -22,7 +22,7 @@ fn main() {
     for i in 0..32 {
         let mut p = Block([0; 262144]);
         let mut seed = i as u64 + 932;
-        for b in p.0.chunks_exact_mut(8) {
+        for b in p.0.as_chunks_mut::<8>().0 {
             seed ^= seed << 13;
             seed ^= seed >> 7;
             seed ^= seed << 17;
@@ -42,7 +42,7 @@ fn main() {
             // Change the whole payload between passes, outside the timer.
             for (j, p) in data.iter_mut().enumerate() {
                 let mut seed = ((size + i) * 32 + j + 1) as u64;
-                for bytes in p.0.chunks_exact_mut(8) {
+                for bytes in p.0.as_chunks_mut::<8>().0 {
                     seed ^= seed << 13;
                     seed ^= seed >> 7;
                     seed ^= seed << 17;
