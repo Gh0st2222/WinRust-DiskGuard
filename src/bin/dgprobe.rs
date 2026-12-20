@@ -33,7 +33,7 @@ fn main() -> io::Result<()> {
         let mut slowest = Duration::ZERO;
         let mut writes = Duration::ZERO;
         for _ in 0..32 {
-            for bytes in buf.0.chunks_exact_mut(8) {
+            for bytes in buf.0.as_chunks_mut::<8>().0 {
                 seed ^= seed << 13;
                 seed ^= seed >> 7;
                 seed ^= seed << 17;

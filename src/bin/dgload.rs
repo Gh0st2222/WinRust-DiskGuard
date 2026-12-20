@@ -35,7 +35,7 @@ fn worker(path: &str, secs: u64, mixed: bool, cooperative: bool) {
             thread::spawn(move || {
                 let mut seed = 98761 + id * 135791;
                 let mut buf = Buffer([0; BLOCK as usize]);
-                for c in buf.0.chunks_exact_mut(8) {
+                for c in buf.0.as_chunks_mut::<8>().0 {
                     c.copy_from_slice(&next(&mut seed).to_ne_bytes())
                 }
                 let mut count = 0u64;
@@ -131,7 +131,7 @@ fn main() {
     let mut seed = 76135;
     for i in 0..BLOCKS {
         if i % 16 == 0 {
-            for c in buf.0.chunks_exact_mut(8) {
+            for c in buf.0.as_chunks_mut::<8>().0 {
                 c.copy_from_slice(&next(&mut seed).to_ne_bytes())
             }
         }
