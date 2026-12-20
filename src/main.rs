@@ -84,11 +84,6 @@ impl App {
         }
         self.scan.refresh();
         self.auto(sample);
-        self.health.peaks = if self.trace.is_ok() {
-            trace::peaks()
-        } else {
-            self.relay.peaks
-        };
         self.health
             .update(sample, &self.feedback, self.pulse_pid, self.event_match);
         self.sync();
@@ -121,10 +116,18 @@ impl App {
             .ok()
             .map(|t| t.sample())
             .unwrap_or_else(|| self.relay.sample(&self.drive));
+        self.health.peaks = if self.trace.is_ok() {
+            trace::peaks()
+        } else {
+            self.relay.peaks
+        };
         let coverage = events.values().map(|[r, w]| r + w).sum::<u64>() as f64 / 1e6;
         let traced = coverage > 1. && coverage > 0.4 * (reads + writes);
         self.event_match = traced;
         self.trace_ticks += traced as u64;
+        if traced && self.health.peaks[0] >= 1_000_000 {
+            self.feedback.cooldown = self.feedback.cooldown.max(60);
+        }
         for (&pid, row) in &mut self.scan.rows {
             let name = row.name.to_lowercase();
             let protected = fg == 0
@@ -156,8 +159,18 @@ impl App {
             return;
         }
         let Some(sample) = sample else { return };
+        if !traced && sample[1] < self.feedback.limit {
+            return;
+        }
         ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
         for (_, pid) in ranked {
+            if traced
+                && !self
+                    .feedback
+                    .contended(pid, &events, sample[1], self.health.peaks[0])
+            {
+                continue;
+            }
             if let Ok(g) = Guard::new(pid, &self.scan.rows[&pid]) {
                 let name = g.name.clone();
                 let ms = self.feedback.start(sample);

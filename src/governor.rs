@@ -38,6 +38,21 @@ pub struct Governor {
     consecutive_losses: u8,
 }
 impl Governor {
+    // A drive-wide peak alone can come entirely from the candidate's own queue.
+    fn other_reader(pid: u32, events: &std::collections::HashMap<u32, [u64; 2]>) -> bool {
+        events
+            .iter()
+            .any(|(&owner, &[read, _])| owner != 0 && owner != pid && read > 0)
+    }
+    pub fn contended(
+        &self,
+        pid: u32,
+        events: &std::collections::HashMap<u32, [u64; 2]>,
+        mean_ms: f64,
+        peak_read_us: u64,
+    ) -> bool {
+        (mean_ms >= self.limit || peak_read_us >= 20_000) && Self::other_reader(pid, events)
+    }
     pub fn observe(&mut self, sample: Option<[f64; 5]>) {
         self.cooldown = self.cooldown.saturating_sub(1);
         let Some([busy, ms, q, r, w]) = sample else {
@@ -98,7 +113,7 @@ impl Governor {
         if ms >= self.limit {
             self.budget
         } else {
-            self.budget.min(8)
+            self.budget.min(5)
         }
     }
 }
@@ -299,7 +314,7 @@ fn feedback() {
     }
     assert_eq!(g.capacity, 200.);
     assert_eq!(g.limit, 6.);
-    assert_eq!(g.start(s), 8);
+    assert_eq!(g.start(s), 5);
     g.observe(Some([100., 25., 6., 50., 50.]));
     assert_eq!(g.cooldown, 12);
     assert_eq!(g.budget, 5);
@@ -372,4 +387,18 @@ fn repeated_losses_trip_breaker() {
     }
     assert_eq!(g.rejects, 2);
     assert_eq!(g.budget, 5);
+}
+
+#[test]
+fn competition_needs_latency_and_an_independent_reader() {
+    let mut g = Governor::default();
+    g.observe(Some([100., 2., 10., 230., 15.]));
+    let mut events =
+        std::collections::HashMap::from([(42, [1000000, 50000]), (0, [4096, 0]), (8, [0, 4096])]);
+    assert!(!g.contended(42, &events, 12., 30000));
+    events.insert(8, [4096, 0]);
+    assert!(!g.contended(42, &events, 2., 19999));
+    assert!(g.contended(42, &events, 2., 20000));
+    assert!(g.contended(42, &events, 9., 0));
+    assert_eq!(g.start([100., 2., 10., 230., 15.]), 5);
 }
