@@ -22,7 +22,7 @@ fn summarize(log: &str) -> Result<String, &'static str> {
             .iter()
             .enumerate()
             .any(|(i, r)| r.len() != width || r[0] != i as u64 || r[1] > 1 || r[2..].contains(&0))
-        || rows.chunks_exact(2).any(|p| p[0][1] == p[1][1])
+        || rows.as_chunks::<2>().0.iter().any(|p| p[0][1] == p[1][1])
     {
         return Err("invalid pair");
     }
@@ -43,7 +43,7 @@ fn summarize(log: &str) -> Result<String, &'static str> {
             continue;
         }
         let mut pairs = Vec::new();
-        for pair in rows.chunks_exact(2) {
+        for pair in rows.as_chunks::<2>().0 {
             let mut time = [0.; 2];
             for r in pair {
                 time[r[1] as usize] = if *name == "combined" {
