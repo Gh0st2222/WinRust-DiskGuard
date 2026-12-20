@@ -53,6 +53,65 @@ impl<'a> PageBatch<'a> {
         }
         Ok(self.pages.len())
     }
+
+    /// Gather adjacent unique pages into caller-provided scratch space.
+    /// Same retry and durability contract as apply. For direct I/O the caller
+    /// must provide a suitably aligned scratch buffer and page size.
+    pub fn apply_grouped<W: Write + Seek>(
+        &self,
+        out: &mut W,
+        scratch: &mut [u8],
+    ) -> io::Result<usize> {
+        let capacity = scratch.len() / self.page_size;
+        if capacity < 2 {
+            return self.apply(out);
+        }
+        let mut pages = self.pages.iter().peekable();
+        let mut next = None;
+        while let Some((&offset, &page)) = pages.next() {
+            if next != Some(offset) {
+                out.seek(SeekFrom::Start(offset))?;
+            }
+            let mut end = offset + self.page_size as u64;
+            let mut used = self.page_size;
+            scratch[..used].copy_from_slice(page);
+            while used / self.page_size < capacity {
+                let Some((_, &data)) = pages.next_if(|(at, _)| **at == end) else {
+                    break;
+                };
+                scratch[used..used + self.page_size].copy_from_slice(data);
+                used += self.page_size;
+                end += self.page_size as u64;
+            }
+            out.write_all(&scratch[..used])?;
+            next = Some(end);
+        }
+        Ok(self.pages.len())
+    }
+}
+#[test]
+fn grouped_writes_preserve_gaps_and_retry() {
+    use std::io::Cursor;
+    let mut batch = PageBatch::new(4, 4);
+    for (offset, bytes) in [
+        (16, b"tail"),
+        (0, b"init"),
+        (8, b"part"),
+        (4, b"more"),
+        (0, b"next"),
+    ] {
+        batch.stage(offset, bytes).unwrap();
+    }
+    assert!(
+        batch
+            .apply_grouped(&mut Cursor::new(&mut [0u8; 6][..]), &mut [0; 16])
+            .is_err()
+    );
+    for len in [0, 4, 8, 11, 12, 32] {
+        let mut out = Cursor::new(vec![b'-'; 20]);
+        assert_eq!(batch.apply_grouped(&mut out, &mut vec![0; len]).unwrap(), 4);
+        assert_eq!(out.into_inner(), b"nextmorepart----tail");
+    }
 }
 #[test]
 fn batch_limits_and_replay() {

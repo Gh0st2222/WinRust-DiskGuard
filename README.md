@@ -82,3 +82,7 @@ This is a standalone project. Integration with the main WinRust suite is undecid
 The Rust library offers [PageBatch](src/batch.rs) for applications that replace whole pages repeatedly before a single durability boundary. Nothing intercepts third-party writes. See [measurements and limitations](docs/flash-lab.md).
 
 Run `cargo run --release --example flash_lab` for an in-memory flash translation experiment. It does not open a drive, update firmware or change thermal protection.
+
+## Unique writes and third-party programs
+
+[Grouped writes and dgstream](docs/unique-writes.md) covers adjacent-page batching, an opt-in stdout capture tool and experimental NTFS text folders. These features do not intercept arbitrary system-wide writes.
