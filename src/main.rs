@@ -87,6 +87,7 @@ struct App {
     pulse_pid: u32,
     drive: String,
     query: Query,
+    directional: Option<Query>,
     scan: Scan,
     pressure: Pressure,
     targets: BTreeMap<u32, Guard>,
@@ -108,6 +109,10 @@ impl App {
         let sample = self.query.read();
         self.finish();
         self.feedback.observe(sample);
+        self.health.directional = self.directional.as_ref().and_then(Query::values);
+        if self.health.write_bound() {
+            self.feedback.cooldown = self.feedback.cooldown.max(5);
+        }
         self.pulse_pid = 0;
         self.pressure.tick(sample);
         self.sample = sample;
@@ -562,6 +567,7 @@ fn main() {
         let mut app = App {
             drive: drive.clone(),
             query,
+            directional: Query::directional(&drive).ok(),
             scan: Scan::default(),
             pressure: Pressure::default(),
             changes: 0,

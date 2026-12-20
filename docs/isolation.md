@@ -37,3 +37,21 @@ For a closer comparison, a single 128-second DiskSpd run used the same mix with 
 | Worst worker write ms | 485.10 | 723.29 |
 
 Four of eight pairs favored each condition. Removing the first and last second of every block gave 196.77 and 202.14 MiB/s. This supports avoiding the observed starvation trigger. It does not demonstrate a speedup, a guaranteed throughput floor or a cure for slow writes. The shallow write-led workload remains unvalidated.
+
+## Investigating slow writes
+
+**Write queue delay** indicates a mean write latency of at least 80 ms, average write depth of at least one, and writes accounting for at least two thirds of the average queue. DiskGuard holds off priority changes until five samples after detection or longer if another cooldown applies. This is a conservative heuristic. Separate logical disk counters are optional and require no ETW session. The last five CSV fields contain read and write means in ms, read and write queue depth, and writes per second. Empty fields mean unavailable counters.
+
+### 96-second mixed-load trial
+
+One SATA SSD, same 512 MiB scratch file, 448 MiB working set, one DiskSpd thread, depth 10, 64 KiB random unbuffered I/O with 6% writes, one-second XML buckets. An independent normal-priority 4 KiB probe read a separate range. Use per-phase rates because the drive varied across runs.
+
+| Condition | First 40 s MiB/s | Last 48 s MiB/s | Overall MiB/s | Probe p99 ms |
+| --- | ---: | ---: | ---: | ---: |
+| Off, first pass | 243.01 | 245.42 | 245.13 | 9.08 |
+| Off, repeat | 67.42 | 244.59 | 166.91 | 15.02 |
+| Revised controller | 66.13 | 242.92 | 158.24 | 16.42 |
+
+The controller recorded zero priority changes. A separate attempt with a faulty external sampler was excluded. The guarded run included temperature sampling during its last 66 seconds. These sequential runs do not establish equivalence or improvement. On the repeated off run the physical drive reported 977 MiB written and the benchmark accounted for 967 MiB. During the first 40 seconds, mean write latency in eight-second windows ranged from 117 to 149 ms while reads averaged 1.2 to 1.5 ms. Completed write count times mean duration divided by window length suggests roughly 8 to 9 outstanding writes. Window boundaries make this estimate approximate.
+
+A separate queue-depth-one test alternated 16 MiB batches of random and sequential 64 KiB writes and sequential 1 MiB writes. Both access patterns ran below 6 MiB/s during the slowdown. The same file later exceeded 300 MiB/s. Sync after each unbuffered batch took less than 1 ms. The slowdown did not require a deep queue. A cooperative two-writer limit also failed to prevent approximately 200 ms probe stalls and was dropped. These observations cannot distinguish firmware behavior from driver or other storage path delay.

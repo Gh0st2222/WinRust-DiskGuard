@@ -165,6 +165,7 @@ fn storage_warnings() -> Result<u32, u32> {
     }
 }
 pub struct Health {
+    pub directional: Option<[f64; 5]>,
     pub peaks: [u64; 3],
     pub recent: [u64; 3],
     last_peaks: VecDeque<[u64; 3]>,
@@ -178,8 +179,15 @@ pub struct Health {
     pub text: String,
 }
 impl Health {
+    pub fn write_bound(&self) -> bool {
+        self.directional
+            .is_some_and(|[_, seconds, reads, writes, count]| {
+                count > 0. && seconds >= 0.080 && writes >= 1. && writes >= 2. * reads
+            })
+    }
     pub fn new() -> Self {
         Self {
+            directional: None,
             peaks: [0; 3],
             recent: [0; 3],
             last_peaks: VecDeque::new(),
@@ -235,6 +243,8 @@ impl Health {
             "Counters unavailable"
         } else if flush_us >= 100_000 {
             "Flush delay"
+        } else if self.write_bound() {
+            "Write queue delay"
         } else if read_us.max(write_us) >= 100_000 {
             "Slow disk request"
         } else if gap > 2.5 {
@@ -253,7 +263,15 @@ impl Health {
         if flag != "No stall signal" && sample.is_some() {
             self.stalls += 1
         }
-        self.text = if memory.is_some() {
+        self.text = if let Some([_, seconds, reads, writes, _]) = self.directional
+            && self.write_bound()
+        {
+            format!(
+                "{flag} | {:.0} ms/write | {:.0}% of queue in writes",
+                seconds * 1000.,
+                100. * writes / (reads + writes)
+            )
+        } else if memory.is_some() {
             format!("{flag} | {free:.0} MB RAM free | {pages:.0} page reads/s")
         } else {
             format!("{flag} | Memory counters unavailable")
@@ -266,7 +284,13 @@ impl Health {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        self.history.push_back(format!("{unix},{gap:.3},{busy:.1},{ms:.3},{depth:.2},{r:.2},{w:.2},{capacity:.2},{free:.0},{pages:.1},{dirty:.0},{flush:.1},{flag},{},{source},{pid},{},{},{},{},{read_us},{write_us},{flush_us}",self.warnings,governor.last_ms,governor.cooldown,governor.rejects,memory.is_some()));
+        let split = self.directional.map_or_else(
+            || ",,,,".to_owned(),
+            |[rs, ws, rq, wq, n]| {
+                format!("{:.3},{:.3},{rq:.2},{wq:.2},{n:.1}", rs * 1000., ws * 1000.)
+            },
+        );
+        self.history.push_back(format!("{unix},{gap:.3},{busy:.1},{ms:.3},{depth:.2},{r:.2},{w:.2},{capacity:.2},{free:.0},{pages:.1},{dirty:.0},{flush:.1},{flag},{},{source},{pid},{},{},{},{},{read_us},{write_us},{flush_us},{split}",self.warnings,governor.last_ms,governor.cooldown,governor.rejects,memory.is_some()));
     }
     pub fn export(&self) -> std::io::Result<std::path::PathBuf> {
         use std::io::Write;
@@ -281,7 +305,7 @@ impl Health {
         let mut file = std::io::BufWriter::new(std::fs::File::create_new(&path)?);
         writeln!(
             file,
-            "unix_s,gap_s,busy_pct,latency_ms,queue,read_MBps,write_MBps,learned_MBps,free_MB,page_reads_s,modified_bytes,lazy_flushes_s,signal,storage_events_15m,source,new_pulse_pid,last_pulse_ms,recovery_ticks,backoffs,memory_valid,read_peak_us,write_peak_us,flush_peak_us"
+            "unix_s,gap_s,busy_pct,latency_ms,queue,read_MBps,write_MBps,learned_MBps,free_MB,page_reads_s,modified_bytes,lazy_flushes_s,signal,storage_events_15m,source,new_pulse_pid,last_pulse_ms,recovery_ticks,backoffs,memory_valid,read_peak_us,write_peak_us,flush_peak_us,read_mean_ms,write_mean_ms,read_depth,write_depth,writes_s"
         )?;
         for row in &self.history {
             writeln!(file, "{row}")?
@@ -323,7 +347,7 @@ fn diagnostics() {
     let path = health.export().unwrap();
     let csv = std::fs::read_to_string(&path).unwrap();
     std::fs::remove_file(path).unwrap();
-    assert!(csv.lines().all(|l| l.split(',').count() == 23));
+    assert!(csv.lines().all(|l| l.split(',').count() == 28));
     assert_eq!(health.stalls, 1);
 }
 
@@ -372,4 +396,18 @@ fn repeated_losses_trip_breaker() {
     }
     assert_eq!(g.rejects, 2);
     assert_eq!(g.budget, 5);
+}
+#[test]
+fn directional_pressure_needs_slow_writes_and_queue_share() {
+    let mut health = Health::new();
+    assert!(!health.write_bound());
+    for (write_seconds, rq, wq, expected) in [
+        (0.15, 1., 9., true),
+        (0.025, 4., 6., false),
+        (0.15, 6., 4., false),
+        (0.15, 0., 0.5, false),
+    ] {
+        health.directional = Some([0.001, write_seconds, rq, wq, 60.]);
+        assert_eq!(health.write_bound(), expected);
+    }
 }

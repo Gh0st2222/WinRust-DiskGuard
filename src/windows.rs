@@ -35,6 +35,18 @@ impl Drop for Query {
     }
 }
 impl Query {
+    pub fn directional(drive: &str) -> Result<Self, String> {
+        Self::paths(
+            [
+                "Avg. Disk sec/Read",
+                "Avg. Disk sec/Write",
+                "Avg. Disk Read Queue Length",
+                "Avg. Disk Write Queue Length",
+                "Disk Writes/sec",
+            ]
+            .map(|name| format!(r"\LogicalDisk({drive})\{name}")),
+        )
+    }
     pub fn open(drive: &str) -> Result<Self, String> {
         Self::paths(
             [
@@ -325,8 +337,10 @@ fn round_trip() {
 #[test]
 fn live_disk() {
     let q = Query::open("C:").unwrap();
+    let directional = Query::directional("C:").unwrap();
     std::thread::sleep(std::time::Duration::from_secs(1));
     println!("{:?}", q.read().unwrap());
+    println!("{:?}", directional.values().unwrap());
 }
 
 fn safe_target(pid: u32, h: &Handle) -> bool {
