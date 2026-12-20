@@ -16,17 +16,50 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
-#[derive(Default)]
 struct Pressure {
     active: bool,
     count: u8,
+    priority_hold: u8,
+}
+impl Default for Pressure {
+    fn default() -> Self {
+        Self {
+            active: false,
+            count: 0,
+            priority_hold: 3,
+        }
+    }
+}
+#[test]
+fn priority_requires_three_consecutive_write_led_samples() {
+    let mut p = Pressure::default();
+    let shallow = Some([100., 12., 2., 2., 40.]);
+    for interruption in [
+        None,
+        Some([100., 4., 10., 1., 40.]),
+        Some([100., 4., 2., 40., 1.]),
+    ] {
+        p.tick(interruption);
+        for expected in [2, 1, 0] {
+            p.tick(shallow);
+            assert_eq!(p.priority_hold, expected);
+        }
+        assert!(p.active);
+    }
 }
 impl Pressure {
     fn tick(&mut self, sample: Option<[f64; 5]>) {
-        let Some([busy, ms, q, _, writes]) = sample else {
+        let Some([busy, ms, q, reads, writes]) = sample else {
             *self = Self::default();
             return;
         };
+        // A request submitted at Low can outlive the process priority change.
+        // Require three consecutive shallow, write-led samples before acting.
+        if q >= 4. || reads >= writes || writes < 1. {
+            self.priority_hold = 3;
+        } else {
+            self.priority_hold = self.priority_hold.saturating_sub(1);
+        }
         let change = if self.active {
             (busy < 75. && ms < 12. && q < 1.5) || (writes < 1. && ms < 5.)
         } else {
@@ -150,6 +183,7 @@ impl App {
         }
         if self.paused
             || !self.pressure.active
+            || self.pressure.priority_hold > 0
             || self.feedback.cooldown > 0
             || !self.targets.is_empty()
         {
@@ -194,6 +228,8 @@ impl App {
             "Restore pending"
         } else if self.paused {
             "Monitoring only"
+        } else if self.pressure.active && self.pressure.priority_hold > 0 {
+            "Priority held"
         } else if self.pressure.active && self.feedback.cooldown > 0 {
             "Recovery"
         } else if self.pressure.active {

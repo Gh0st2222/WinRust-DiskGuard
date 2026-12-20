@@ -44,6 +44,8 @@ Run `DiskGuard.exe --exit` to close the running instance. Click **Enable ETW** f
 
 DiskGuard learns separate baselines for read-heavy, mixed and write-heavy traffic. It looks for sustained pressure and a background process contributing a significant share of the traffic. It skips focused applications and processes with the same executable name, critical processes, Windows directory binaries, other sessions and non-normal I/O priorities.
 
+**Priority held** means the app is monitoring congestion while leaving process priority alone. Automatic priority changes require three consecutive samples with average queue depth below four, writes above reads and at least 1 MB/s of writes. A request issued during a brief priority change can remain slow for seconds after restoration. These thresholds are experimental. See the [priority isolation experiment](docs/isolation.md).
+
 A separate thread restores each temporary Low priority request after a requested 5–16 ms. Scheduling delays can extend that interval. Interventions are at least three samples apart. A comparable rate drop over 4% reduces the budget and triggers a cooldown. Repeated losses extend it to 60 samples. These heuristics cannot guarantee a throughput floor.
 
 Priority hints are process-wide. The native priority API is version-sensitive. Force-quitting during a change can leave that application at Low until it restarts. A terminated ETW collector may leave a session until reboot. Use normal exit whenever possible.
