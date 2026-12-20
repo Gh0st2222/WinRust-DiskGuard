@@ -1,0 +1,12 @@
+/target
+/*.exe
+/*.csv
+/*.tmp
+/*.html
+/*.txt
+/README-local.md
+/RESULTS*.md
+/report.py
+/results_v*.py
+/summarize.py
+/.vs
