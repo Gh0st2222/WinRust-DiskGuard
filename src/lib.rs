@@ -228,3 +228,6 @@ fn buffered_transfer() {
     assert_eq!(&data[..2], &[1, 2]);
     assert_eq!(disk.state.lock().unwrap().active, 0);
 }
+
+mod batch;
+pub use batch::PageBatch;

@@ -76,3 +76,9 @@ cargo test --locked
 See [the diagnostic and benchmark guide](docs/testing.md) before generating any load. Please include the Windows build, storage interface, workload, latency percentiles and throughput for both modes in a performance report. Remove identifiers and private logs. Keep controller changes reversible and include a regression test.
 
 This is a standalone project. Integration with the main WinRust suite is undecided. Released under the [MIT license](LICENSE).
+
+## Experimental write batching and flash simulation
+
+The Rust library offers [PageBatch](src/batch.rs) for applications that replace whole pages repeatedly before a single durability boundary. Nothing intercepts third-party writes. See [measurements and limitations](docs/flash-lab.md).
+
+Run `cargo run --release --example flash_lab` for an in-memory flash translation experiment. It does not open a drive, update firmware or change thermal protection.
